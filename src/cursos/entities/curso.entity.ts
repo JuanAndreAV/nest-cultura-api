@@ -7,6 +7,9 @@ import { Asignatura } from '../../asignaturas/entities/asignatura.entity';
 import { Periodo } from '../../programas/entities/periodo.entity';
 import { User } from '../../auth/entities/user.entity';
 import { Horario } from './horario.entity';
+import { Nivel } from '../../niveles/entities/nivel.entity';
+
+export type TipoEstudiante = 'nuevo' | 'antiguo';
 
 @Entity('cursos')
 export class Curso {
@@ -52,6 +55,14 @@ export class Curso {
   @Column({ type: 'uuid', name: 'curso_prerequisito_id', nullable: true })
   cursoPrerequisitoId: string | null;
 
+  // Nivel dentro de la escala de la asignatura (para medir progreso)
+  @Column({ type: 'uuid', name: 'nivel_id', nullable: true })
+  nivelId: string | null;
+
+  // Curso pensado para estudiantes nuevos o antiguos (continuidad)
+  @Column({ type: 'text', name: 'tipo_estudiante', nullable: true })
+  tipoEstudiante: TipoEstudiante | null;
+
   @Column({ type: 'boolean', default: true })
   activo: boolean;
 
@@ -76,6 +87,10 @@ export class Curso {
   @ManyToOne(() => Curso)
   @JoinColumn({ name: 'curso_prerequisito_id' })
   cursoPrerequisito: Curso;
+
+  @ManyToOne(() => Nivel, { nullable: true })
+  @JoinColumn({ name: 'nivel_id' })
+  nivel: Nivel | null;
 
   @OneToMany(() => Horario, horario => horario.curso)
   horarios: Horario[];

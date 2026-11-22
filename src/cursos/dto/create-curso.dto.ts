@@ -1,9 +1,12 @@
 import {
   IsString, IsOptional, IsUUID, IsInt,
-  IsNumber, IsBoolean, Min, Max, IsArray, ValidateNested, IsEnum,
+  IsNumber, IsBoolean, Min, Max, IsArray, ValidateNested, IsEnum, IsIn, ArrayMaxSize,
 } from 'class-validator';
 import { Type } from 'class-transformer';
 import { DiaSemana } from '../entities/horario.entity';
+
+/** Un curso se dicta de 1 a 3 veces por semana */
+export const MAX_HORARIOS_SEMANA = 3;
 
 export class CreateHorarioDto {
   @IsEnum(DiaSemana)
@@ -75,8 +78,17 @@ export class CreateCursoDto {
   @IsOptional()
   cursoPrerequisitoId?: string;
 
+  @IsUUID()
+  @IsOptional()
+  nivelId?: string | null;
+
+  @IsIn(['nuevo', 'antiguo'])
+  @IsOptional()
+  tipoEstudiante?: 'nuevo' | 'antiguo' | null;
+
   // Horarios opcionales al crear el curso
   @IsArray()
+  @ArrayMaxSize(MAX_HORARIOS_SEMANA, { message: `Un curso se dicta máximo ${MAX_HORARIOS_SEMANA} veces por semana.` })
   @ValidateNested({ each: true })
   @Type(() => CreateHorarioDto)
   @IsOptional()

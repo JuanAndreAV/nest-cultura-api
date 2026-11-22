@@ -3,9 +3,19 @@ import {
 } from '@nestjs/common';
 import { InjectRepository } from '@nestjs/typeorm';
 import { Repository } from 'typeorm';
-import { Asistencia } from './entities/asistencia.entity';
+import { Asistencia, EstadoAsistencia, asistioSegunEstado } from './entities/asistencia.entity';
 import { Inscripcion, EstadoInscripcion } from '../inscripciones/entities/inscripcione.entity';
-import { CreateAsistenciaDto, RegistroMasivoDto } from './dto/create-asistencia.dto';
+import { AsistenciaItemDto, CreateAsistenciaDto, RegistroMasivoDto } from './dto/create-asistencia.dto';
+
+export interface ResumenAsistencia {
+  sesiones: number;
+  presentes: number;
+  tardes: number;
+  excusas: number;
+  ausentes: number;
+  /** (presente + tarde) / (sesiones - excusas); null si aún no hay sesiones que cuenten */
+  porcentaje: number | null;
+}
 import { CursosService } from '../cursos/cursos.service';
 
 @Injectable()
@@ -39,6 +49,54 @@ export class AsistenciasService {
     return inscripcion;
   }
 
+  private estadoDe(item: { estado?: EstadoAsistencia; asistio?: boolean }): EstadoAsistencia {
+    if (item.estado) return item.estado;
+    if (item.asistio === undefined) throw new BadRequestException('Indica el estado de asistencia.');
+    return item.asistio ? EstadoAsistencia.PRESENTE : EstadoAsistencia.AUSENTE;
+  }
+
+  // Conteo por estado de cada inscripción del curso (todas las fechas)
+  private async resumenPorInscripciones(cursoId: string): Promise<Map<string, ResumenAsistencia>> {
+    const filas = await this.asistenciaRepository
+      .createQueryBuilder('a')
+      .innerJoin('a.inscripcion', 'i')
+      .where('i.curso_id = :cursoId', { cursoId })
+      .select('a.inscripcion_id', 'inscripcionId')
+      .addSelect('COUNT(*)', 'sesiones')
+      .addSelect(`COUNT(*) FILTER (WHERE a.estado = 'presente')`, 'presentes')
+      .addSelect(`COUNT(*) FILTER (WHERE a.estado = 'tarde')`, 'tardes')
+      .addSelect(`COUNT(*) FILTER (WHERE a.estado = 'excusa')`, 'excusas')
+      .addSelect(`COUNT(*) FILTER (WHERE a.estado = 'ausente')`, 'ausentes')
+      .groupBy('a.inscripcion_id')
+      .getRawMany();
+
+    const mapa = new Map<string, ResumenAsistencia>();
+    for (const f of filas) {
+      const r = {
+        sesiones: Number(f.sesiones), presentes: Number(f.presentes), tardes: Number(f.tardes),
+        excusas: Number(f.excusas), ausentes: Number(f.ausentes),
+      };
+      const cuentan = r.sesiones - r.excusas;
+      mapa.set(f.inscripcionId, {
+        ...r,
+        porcentaje: cuentan > 0 ? Math.round(((r.presentes + r.tardes) / cuentan) * 1000) / 10 : null,
+      });
+    }
+    return mapa;
+  }
+
+  // Si se toma asistencia en una fecha marcada como "no realizada", la clase sí se dictó
+  private async quitarMarcaNoRealizada(cursoId: string, fecha: string) {
+    await this.asistenciaRepository.manager.query(
+      `DELETE FROM clases_no_realizadas WHERE curso_id = $1 AND fecha = $2`,
+      [cursoId, fecha],
+    );
+  }
+
+  private resumenVacio(): ResumenAsistencia {
+    return { sesiones: 0, presentes: 0, tardes: 0, excusas: 0, ausentes: 0, porcentaje: null };
+  }
+
   // NUEVO: fecha de hoy en Colombia, sin depender de la zona del servidor
   private hoyBogota(): string {
     return new Date().toLocaleDateString('en-CA', { timeZone: 'America/Bogota' });
@@ -63,7 +121,7 @@ export class AsistenciasService {
     await this.validarPropiedadCurso(cursoId, usuario);
     this.validarFecha(fecha);
 
-    return this.inscripcionRepository
+    const [filas, resumen] = await Promise.all([this.inscripcionRepository
       .createQueryBuilder('i')
       .innerJoin('i.usuario', 'u')
       .leftJoin(Asistencia, 'a', 'a.inscripcion_id = i.id AND a.fecha = :fecha', { fecha })
@@ -76,11 +134,63 @@ export class AsistenciasService {
         'u.apellido      AS "apellido"',
         'u.documento     AS "documento"',
         'a.asistio       AS "asistio"',
+        'a.estado        AS "estado"',
         'a.observacion   AS "observacion"',
       ])
       .orderBy('u.apellido', 'ASC')
       .addOrderBy('u.nombre', 'ASC')
-      .getRawMany();
+      .getRawMany(),
+      this.resumenPorInscripciones(cursoId),
+    ]);
+
+    return filas.map((f) => ({ ...f, resumen: resumen.get(f.inscripcionId) ?? this.resumenVacio() }));
+  }
+
+  // ----------------------------------------------------------------
+  // HISTORIAL DEL CURSO — cuadrícula estudiantes × fechas
+  // ----------------------------------------------------------------
+  async historialCurso(cursoId: string, usuario: any) {
+    await this.validarPropiedadCurso(cursoId, usuario);
+
+    const [inscritos, registros, resumen] = await Promise.all([
+      this.inscripcionRepository
+        .createQueryBuilder('i')
+        .innerJoin('i.usuario', 'u')
+        .where('i.curso_id = :cursoId', { cursoId })
+        .andWhere('i.estado = :estado', { estado: EstadoInscripcion.ACTIVA })
+        .select([
+          'i.id        AS "inscripcionId"',
+          'u.nombre    AS "nombre"',
+          'u.apellido  AS "apellido"',
+          'u.documento AS "documento"',
+        ])
+        .orderBy('u.apellido', 'ASC')
+        .addOrderBy('u.nombre', 'ASC')
+        .getRawMany(),
+      this.asistenciaRepository
+        .createQueryBuilder('a')
+        .innerJoin('a.inscripcion', 'i')
+        .where('i.curso_id = :cursoId', { cursoId })
+        .select(['a.inscripcion_id AS "inscripcionId"', `to_char(a.fecha, 'YYYY-MM-DD') AS "fecha"`, 'a.estado AS "estado"', 'a.observacion AS "observacion"'])
+        .getRawMany(),
+      this.resumenPorInscripciones(cursoId),
+    ]);
+
+    const fechas = [...new Set(registros.map((r) => r.fecha as string))].sort();
+    const porInscripcion = new Map<string, Record<string, { estado: EstadoAsistencia; observacion: string | null }>>();
+    for (const r of registros) {
+      if (!porInscripcion.has(r.inscripcionId)) porInscripcion.set(r.inscripcionId, {});
+      porInscripcion.get(r.inscripcionId)![r.fecha] = { estado: r.estado, observacion: r.observacion };
+    }
+
+    return {
+      fechas,
+      filas: inscritos.map((i) => ({
+        ...i,
+        registros: porInscripcion.get(i.inscripcionId) ?? {},
+        resumen: resumen.get(i.inscripcionId) ?? this.resumenVacio(),
+      })),
+    };
   }
 
   // ----------------------------------------------------------------
@@ -103,8 +213,12 @@ export class AsistenciasService {
       where: { inscripcionId: dto.inscripcionId, fecha: dto.fecha },
     });
 
+    const estado = this.estadoDe(dto);
+    await this.quitarMarcaNoRealizada(inscripcion.cursoId, dto.fecha);
+
     if (existe) {
-      existe.asistio       = dto.asistio;
+      existe.estado        = estado;
+      existe.asistio       = asistioSegunEstado(estado);
       existe.observacion   = dto.observacion ?? existe.observacion;
       existe.registradoPor = usuario.id;
       return this.asistenciaRepository.save(existe);
@@ -114,7 +228,8 @@ export class AsistenciasService {
       this.asistenciaRepository.create({
         inscripcionId: dto.inscripcionId,
         fecha:         dto.fecha,
-        asistio:       dto.asistio,
+        estado,
+        asistio:       asistioSegunEstado(estado),
         observacion:   dto.observacion ?? null,
         registradoPor: usuario.id,
       }),
@@ -144,15 +259,20 @@ export class AsistenciasService {
     }
 
     await this.asistenciaRepository.upsert(
-      dto.asistencias.map(item => ({
+      dto.asistencias.map((item: AsistenciaItemDto) => {
+        const estado = this.estadoDe(item);
+        return {
         inscripcionId: item.inscripcionId,
         fecha:         dto.fecha,
-        asistio:       item.asistio,
+        estado,
+        asistio:       asistioSegunEstado(estado),
         observacion:   item.observacion ?? null,
         registradoPor: usuario.id,
-      })),
+        };
+      }),
       ['inscripcionId', 'fecha'],
     );
+    await this.quitarMarcaNoRealizada(dto.cursoId, dto.fecha);
 
     return { procesadas: dto.asistencias.length };
   }

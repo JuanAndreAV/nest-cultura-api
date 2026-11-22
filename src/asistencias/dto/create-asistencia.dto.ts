@@ -1,8 +1,9 @@
 import {
   IsUUID, IsBoolean, IsDateString,
-  IsOptional, IsString, IsArray, ValidateNested,
+  IsOptional, IsString, IsArray, ValidateNested, IsEnum, ValidateIf, MaxLength,
 } from 'class-validator';
 import { Type } from 'class-transformer';
+import { EstadoAsistencia } from '../entities/asistencia.entity';
 
 export class CreateAsistenciaDto {
   @IsUUID()
@@ -11,10 +12,17 @@ export class CreateAsistenciaDto {
   @IsDateString()
   fecha: string;
 
+  // Se puede enviar "estado" (recomendado) o solo "asistio" (compatibilidad)
+  @ValidateIf((o) => o.estado === undefined)
   @IsBoolean()
-  asistio: boolean;
+  asistio?: boolean;
+
+  @IsEnum(EstadoAsistencia)
+  @IsOptional()
+  estado?: EstadoAsistencia;
 
   @IsString()
+  @MaxLength(300)
   @IsOptional()
   observacion?: string;
 }
@@ -37,10 +45,17 @@ export class AsistenciaItemDto {
   @IsUUID()
   inscripcionId: string;
 
+  // Se puede enviar "estado" (recomendado) o solo "asistio" (compatibilidad)
+  @ValidateIf((o) => o.estado === undefined)
   @IsBoolean()
-  asistio: boolean;
+  asistio?: boolean;
+
+  @IsEnum(EstadoAsistencia)
+  @IsOptional()
+  estado?: EstadoAsistencia;
 
   @IsString()
+  @MaxLength(300)
   @IsOptional()
   observacion?: string;
 }

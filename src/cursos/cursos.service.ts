@@ -8,7 +8,8 @@ import { InjectRepository } from '@nestjs/typeorm';
 import { Repository } from 'typeorm';
 import { Curso } from './entities/curso.entity';
 import { Horario } from './entities/horario.entity';
-import { CreateCursoDto, CreateHorarioDto } from './dto/create-curso.dto';
+import { CreateCursoDto, CreateHorarioDto, MAX_HORARIOS_SEMANA } from './dto/create-curso.dto';
+import { Nivel } from '../niveles/entities/nivel.entity';
 import { UpdateCursoDto } from './dto/update-curso.dto';
 
 @Injectable()
@@ -27,6 +28,7 @@ export class CursosService {
     if (dto.edadMin && dto.edadMax && dto.edadMax < dto.edadMin) {
       throw new BadRequestException('La edad máxima debe ser mayor a la mínima.');
     }
+    await this.validarNivel(dto.nivelId, dto.asignaturaId);
 
     try {
       const curso = this.cursoRepository.create({
@@ -43,6 +45,8 @@ export class CursosService {
         notaAprobatoria:         dto.notaAprobatoria ?? 3,
         requiereNivelPrevio:     dto.requiereNivelPrevio ?? false,
         cursoPrerequisitoId:     dto.cursoPrerequisitoId ?? null,
+        nivelId:                 dto.nivelId ?? null,
+        tipoEstudiante:          dto.tipoEstudiante ?? null,
       });
 
       const cursoGuardado = await this.cursoRepository.save(curso);
@@ -82,6 +86,7 @@ export class CursosService {
         'docente',
         'horarios',
         'horarios.aula',
+        'nivel',
       ],
       order: { nombre: 'ASC' },
     });
@@ -98,8 +103,8 @@ export class CursosService {
         'docente',
         'horarios',
         'horarios.aula',
-        'cursoPrerequisito',
-        
+ 'cursoPrerequisito',
+        'nivel',
       ],
     });
     if (!curso) throw new NotFoundException('Curso no encontrado');
@@ -116,12 +121,18 @@ export class CursosService {
       throw new BadRequestException('La edad máxima debe ser mayor a la mínima.');
     }
 
+    // El nivel debe pertenecer a la asignatura (la nueva o la actual)
+    if (dto.nivelId) await this.validarNivel(dto.nivelId, dto.asignaturaId ?? curso.asignaturaId);
+    else if (dto.asignaturaId && dto.asignaturaId !== curso.asignaturaId && curso.nivelId && dto.nivelId === undefined) {
+      dto.nivelId = null; // cambió de asignatura: el nivel anterior ya no aplica
+    }
+
     // Solo se copian los campos que vienen en el body (incluye 0, '' y null)
     const campos: (keyof UpdateCursoDto & keyof Curso)[] = [
       'asignaturaId', 'periodoId', 'docenteId', 'nombre', 'descripcion',
       'capacidadMax', 'edadMin', 'edadMax', 'intensidadHoraria',
       'porcentajeAsistenciaMin', 'notaAprobatoria', 'requiereNivelPrevio',
-      'cursoPrerequisitoId',
+      'cursoPrerequisitoId', 'nivelId', 'tipoEstudiante',
     ];
     const cambios: Partial<Curso> = {};
     for (const campo of campos) {
@@ -179,6 +190,13 @@ export class CursosService {
     const curso = await this.cursoRepository.findOne({ where: { id: cursoId } });
     if (!curso) throw new NotFoundException('Curso no encontrado');
 
+    const actuales = await this.horarioRepository.count({ where: { cursoId } });
+    if (actuales + horarios.length > MAX_HORARIOS_SEMANA) {
+      throw new BadRequestException(
+        `Un curso se dicta máximo ${MAX_HORARIOS_SEMANA} veces por semana (este ya tiene ${actuales}).`,
+      );
+    }
+
     try {
       const nuevos = horarios.map((h) =>
         this.horarioRepository.create({
@@ -192,6 +210,15 @@ export class CursosService {
       return await this.horarioRepository.save(nuevos);
     } catch (error) {
       this.manejarErrorHorario(error);
+    }
+  }
+
+  private async validarNivel(nivelId: string | null | undefined, asignaturaId: string): Promise<void> {
+    if (!nivelId) return;
+    const nivel = await this.cursoRepository.manager.findOne(Nivel, { where: { id: nivelId } });
+    if (!nivel) throw new BadRequestException('El nivel no existe.');
+    if (nivel.asignaturaId !== asignaturaId) {
+      throw new BadRequestException('El nivel elegido no pertenece a la asignatura del curso.');
     }
   }
 
@@ -476,7 +503,7 @@ async reasignarDocente(desdeId: string, haciaId: string, periodoId?: string) {
 async misCursos(docenteId: string): Promise<Curso[]> {
   return this.cursoRepository.find({
     where: { docenteId, activo: true, periodo: { activo: true } },
-    relations: ['asignatura', 'periodo', 'horarios', 'horarios.aula'],
+    relations: ['asignatura', 'periodo', 'horarios', 'horarios.aula', 'nivel'],
     order: { nombre: 'ASC' },
   });
 }

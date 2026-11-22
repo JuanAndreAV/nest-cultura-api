@@ -16,6 +16,8 @@ import { AsistenciasModule } from './asistencias/asistencias.module';
 import { NotasModule } from './notas/notas.module';
 import { ReportesModule } from './reportes/reportes.module';
 import { MigrationModule } from './migration/migration.module';
+import { NivelesModule } from './niveles/niveles.module';
+import { OfertasModule } from './ofertas/ofertas.module';
 
 @Module({
   imports: [AuthModule,
@@ -53,7 +55,9 @@ import { MigrationModule } from './migration/migration.module';
     AsistenciasModule,
     NotasModule,
     ReportesModule,
-    MigrationModule
+    MigrationModule,
+    NivelesModule,
+    OfertasModule,
   ],
   controllers: [],
   providers: [],
