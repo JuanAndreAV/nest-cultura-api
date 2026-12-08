@@ -3,13 +3,14 @@ import {
 } from '@nestjs/common';
 import { InjectRepository } from '@nestjs/typeorm';
 import { randomUUID } from 'crypto';
-import { DataSource, EntityManager, Repository } from 'typeorm';
+import { DataSource, EntityManager, In, Repository } from 'typeorm';
 import { Curso } from '../cursos/entities/curso.entity';
 import { Horario } from '../cursos/entities/horario.entity';
 import { Asignatura } from '../asignaturas/entities/asignatura.entity';
 import { Aula } from '../aulas/entities/aula.entity';
 import { Periodo } from '../programas/entities/periodo.entity';
 import { Nivel } from '../niveles/entities/nivel.entity';
+import { Modalidad } from '../programas/entities/modalidad.entity';
 import { EstadoOferta, HorarioOferta, OfertaCurso } from './entities/oferta-curso.entity';
 import {
   ActualizarOfertaDto, AprobarOfertaDto, EnviarOfertaDto, FiltroOfertasDto, OfertaItemDto, RevisionOfertaDto,
@@ -34,7 +35,8 @@ export class OfertasService {
     if (!periodo) throw new NotFoundException('Periodo no encontrado');
     if (!periodo.activo) throw new BadRequestException('Solo se puede cargar oferta para un periodo activo.');
 
-    dto.cursos.forEach((c, i) => this.validarCurso(c, `Curso ${i + 1} (${c.nombre})`));
+    const modalidades = await this.modalidadesPorId(dto.cursos.map((c) => c.modalidadId));
+    dto.cursos.forEach((c, i) => this.validarCurso(c, `Curso ${i + 1} (${c.nombre})`, modalidades));
 
     const cargaId = randomUUID();
     const ofertas = dto.cursos.map((c) =>
@@ -70,7 +72,7 @@ export class OfertasService {
     }
 
     const combinado = { ...this.comoItem(oferta), ...dto } as OfertaItemDto;
-    this.validarCurso(combinado, oferta.nombre);
+    this.validarCurso(combinado, oferta.nombre, await this.modalidadesPorId([combinado.modalidadId]));
     Object.assign(oferta, this.camposCurso(combinado), { estado: EstadoOferta.PENDIENTE });
     return this.ofertaRepository.save(oferta);
   }
@@ -95,6 +97,7 @@ export class OfertasService {
     if (filtros.periodoId) where.periodoId = filtros.periodoId;
     if (filtros.estado) where.estado = filtros.estado;
     if (filtros.docenteId) where.docenteId = filtros.docenteId;
+    if (filtros.modalidadId) where.modalidadId = filtros.modalidadId;
 
     const ofertas = await this.ofertaRepository.find({
       where,
@@ -112,7 +115,8 @@ export class OfertasService {
 
   async aprobar(id: string, dto: AprobarOfertaDto, admin: any) {
     return this.dataSource.transaction(async (em) => {
-      const oferta = await em.findOne(OfertaCurso, { where: { id }, lock: { mode: 'pessimistic_write' } });
+      // Sin relaciones eager: FOR UPDATE no admite el LEFT JOIN que agregan
+      const oferta = await em.findOne(OfertaCurso, { where: { id }, lock: { mode: 'pessimistic_write' }, loadEagerRelations: false });
       if (!oferta) throw new NotFoundException('Oferta no encontrada');
       if (oferta.estado !== EstadoOferta.PENDIENTE) {
         throw new BadRequestException(`Este curso ya está ${oferta.estado}.`);
@@ -125,7 +129,20 @@ export class OfertasService {
       if (!asignatura) throw new BadRequestException('La asignatura no existe');
       if (!aula) throw new BadRequestException('El salón no existe');
 
-      const nivel = await this.resolverNivel(em.getRepository(Nivel), asignatura.id, oferta.nivelNumero, dto.nivelId);
+      const modalidad = await em.findOne(Modalidad, { where: { id: oferta.modalidadId } });
+      const nivel = modalidad?.manejaNiveles
+        ? await this.resolverNivel(em.getRepository(Nivel), asignatura.id, oferta.nivelNumero ?? 1, dto.nivelId)
+        : null;
+
+      // El horario del docente es tentativo: coordinación puede confirmarlo o ajustarlo
+      if (dto.horarios?.length) {
+        const cruces = this.excel.cruces(dto.horarios);
+        if (cruces.length) throw new BadRequestException(cruces[0]);
+        if (dto.horarios.some((h) => h.horaFin <= h.horaInicio)) {
+          throw new BadRequestException('En cada horario la hora de fin debe ser posterior a la de inicio.');
+        }
+        oferta.horarios = dto.horarios.map((h) => ({ diaSemana: h.diaSemana, horaInicio: h.horaInicio, horaFin: h.horaFin }));
+      }
       await this.verificarCruces(em, oferta, aula);
 
       const curso = await em.save(
@@ -140,9 +157,10 @@ export class OfertasService {
           edadMax: oferta.edadMax,
           intensidadHoraria: oferta.intensidadHoraria,
           nivelId: nivel?.id ?? null,
+          modalidadId: oferta.modalidadId,
           tipoEstudiante: oferta.tipoEstudiante,
-          // Un curso de antiguos exige haber cursado el nivel anterior
-          requiereNivelPrevio: oferta.tipoEstudiante === 'antiguo',
+          // Un curso de antiguos con niveles exige haber cursado el nivel anterior
+          requiereNivelPrevio: !!modalidad?.manejaNiveles && oferta.tipoEstudiante === 'antiguo',
         }),
       );
       await em.save(
@@ -206,7 +224,23 @@ export class OfertasService {
     return oferta;
   }
 
-  private validarCurso(c: OfertaItemDto, etiqueta: string) {
+  private async modalidadesPorId(ids: string[]): Promise<Map<string, Modalidad>> {
+    const unicos = [...new Set(ids.filter(Boolean))];
+    const lista = unicos.length ? await this.dataSource.getRepository(Modalidad).findBy({ id: In(unicos) }) : [];
+    return new Map(lista.map((m) => [m.id, m]));
+  }
+
+  private validarCurso(c: OfertaItemDto, etiqueta: string, modalidades: Map<string, Modalidad>) {
+    const modalidad = modalidades.get(c.modalidadId);
+    if (!modalidad || !modalidad.activo) throw new BadRequestException(`${etiqueta}: la modalidad no existe o está inactiva.`);
+    if (modalidad.manejaNiveles) {
+      if (c.tipoEstudiante === 'antiguo' && !c.nivelNumero) {
+        throw new BadRequestException(`${etiqueta}: indica el nivel (obligatorio en ${modalidad.nombre} para estudiantes antiguos).`);
+      }
+      c.nivelNumero = c.nivelNumero ?? 1;
+    } else {
+      c.nivelNumero = null; // la modalidad no maneja niveles
+    }
     if (c.edadMin != null && c.edadMax != null && c.edadMax < c.edadMin) {
       throw new BadRequestException(`${etiqueta}: la edad máxima debe ser mayor o igual a la mínima.`);
     }
@@ -221,8 +255,9 @@ export class OfertasService {
 
   private camposCurso(c: OfertaItemDto) {
     return {
+      modalidadId: c.modalidadId,
       tipoEstudiante: c.tipoEstudiante,
-      nivelNumero: c.nivelNumero ?? 1,
+      nivelNumero: c.nivelNumero ?? null,
       nombre: c.nombre.trim(),
       descripcion: c.descripcion?.trim() || null,
       areaSugerida: c.areaSugerida?.trim() || null,
@@ -238,7 +273,7 @@ export class OfertasService {
 
   private comoItem(o: OfertaCurso): OfertaItemDto {
     return {
-      tipoEstudiante: o.tipoEstudiante, nivelNumero: o.nivelNumero, nombre: o.nombre, descripcion: o.descripcion,
+      modalidadId: o.modalidadId, tipoEstudiante: o.tipoEstudiante, nivelNumero: o.nivelNumero, nombre: o.nombre, descripcion: o.descripcion,
       areaSugerida: o.areaSugerida, asignaturaSugerida: o.asignaturaSugerida, edadMin: o.edadMin, edadMax: o.edadMax,
       capacidadMax: o.capacidadMax, intensidadHoraria: o.intensidadHoraria === null ? null : Number(o.intensidadHoraria),
       horarios: o.horarios, observaciones: o.observaciones,

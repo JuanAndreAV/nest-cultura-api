@@ -6,6 +6,7 @@ import { Periodo } from '../../programas/entities/periodo.entity';
 import { Curso } from '../../cursos/entities/curso.entity';
 import type { TipoEstudiante } from '../../cursos/entities/curso.entity';
 import { DiaSemana } from '../../cursos/entities/horario.entity';
+import { Modalidad } from '../../programas/entities/modalidad.entity';
 
 export enum EstadoOferta {
   PENDIENTE = 'pendiente',
@@ -16,7 +17,7 @@ export enum EstadoOferta {
 
 export interface HorarioOferta {
   diaSemana: DiaSemana;
-  horaInicio: string; // HH:MM
+  horaInicio: string; // HH:MM — tentativo: coordinación puede ajustarlo al aprobar
   horaFin: string;
 }
 
@@ -45,8 +46,12 @@ export class OfertaCurso {
   @Column({ type: 'text', name: 'tipo_estudiante' })
   tipoEstudiante: TipoEstudiante;
 
-  @Column({ type: 'int', name: 'nivel_numero', default: 1 })
-  nivelNumero: number;
+  @Column({ type: 'uuid', name: 'modalidad_id' })
+  modalidadId: string;
+
+  // Solo en modalidades que manejan niveles (Formación continua)
+  @Column({ type: 'int', name: 'nivel_numero', nullable: true })
+  nivelNumero: number | null;
 
   @Column({ type: 'text' })
   nombre: string;
@@ -99,6 +104,10 @@ export class OfertaCurso {
   @ManyToOne(() => User)
   @JoinColumn({ name: 'docente_id' })
   docente: User;
+
+  @ManyToOne(() => Modalidad, { eager: true })
+  @JoinColumn({ name: 'modalidad_id' })
+  modalidad: Modalidad;
 
   @ManyToOne(() => Periodo)
   @JoinColumn({ name: 'periodo_id' })

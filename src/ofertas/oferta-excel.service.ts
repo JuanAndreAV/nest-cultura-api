@@ -1,37 +1,39 @@
 import { BadRequestException, Injectable } from '@nestjs/common';
 import * as ExcelJS from 'exceljs';
+import { DataSource } from 'typeorm';
 import { DiaSemana } from '../cursos/entities/horario.entity';
-import { AreaArtistica } from '../programas/entities/programa.entity';
 import { HorarioOferta } from './entities/oferta-curso.entity';
 import { OfertaItemDto } from './dto/oferta.dto';
 
 export interface FilaOfertaLeida {
   fila: number;                // número de fila en el Excel (para ubicar errores)
   curso: Partial<OfertaItemDto>;
+  modalidad: string | null;    // nombre, solo para mostrar en la vista previa
   errores: string[];
 }
 
-const HOJA = 'Oferta';
-const MAX_HORARIOS = 3;
+interface ModalidadCatalogo { id: string; nombre: string; manejaNiveles: boolean }
 
-// Columnas de la hoja "Oferta" (el orden define la plantilla)
+const HOJA = 'Oferta';
+const MAX_SESIONES = 2; // un curso se dicta una o dos veces por semana
+
+// Plantilla simplificada: una fila por curso, horario tentativo en una sola celda por día
 const COLUMNAS = [
-  { clave: 'tipo',        titulo: 'Tipo *',                      ancho: 12, nota: 'Nuevo o Antiguo' },
-  { clave: 'nivel',       titulo: 'Nivel',                       ancho: 8,  nota: 'Número de nivel (1, 2, 3…). Obligatorio para Antiguo; Nuevo = 1 si se deja vacío' },
-  { clave: 'nombre',      titulo: 'Nombre del curso *',          ancho: 32 },
-  { clave: 'descripcion', titulo: 'Descripción',                 ancho: 40 },
-  { clave: 'area',        titulo: 'Área artística',              ancho: 22, nota: 'Sugerencia para administración' },
-  { clave: 'asignatura',  titulo: 'Asignatura sugerida',         ancho: 24, nota: 'Administración asigna la definitiva al aprobar' },
-  { clave: 'edadMin',     titulo: 'Edad mínima',                 ancho: 11 },
-  { clave: 'edadMax',     titulo: 'Edad máxima',                 ancho: 11 },
-  { clave: 'cupo',        titulo: 'Cupo máximo *',               ancho: 12 },
-  { clave: 'intensidad',  titulo: 'Horas por semana',            ancho: 12 },
-  ...Array.from({ length: MAX_HORARIOS }, (_, i) => [
-    { clave: `dia${i + 1}`,    titulo: `Día ${i + 1}${i === 0 ? ' *' : ''}`,         ancho: 12 },
-    { clave: `inicio${i + 1}`, titulo: `Hora inicio ${i + 1}${i === 0 ? ' *' : ''}`, ancho: 12, nota: 'Formato 24 h, ej.: 14:00' },
-    { clave: `fin${i + 1}`,    titulo: `Hora fin ${i + 1}${i === 0 ? ' *' : ''}`,    ancho: 12, nota: 'Formato 24 h, ej.: 16:00' },
-  ]).flat(),
-  { clave: 'observaciones', titulo: 'Observaciones',           ancho: 36 },
+  { clave: 'modalidad',     titulo: 'Modalidad *',          ancho: 20, nota: 'Formación continua, Extensión o Primera infancia' },
+  { clave: 'tipo',          titulo: 'Tipo *',               ancho: 11, nota: 'Nuevo o Antiguo' },
+  { clave: 'nivel',         titulo: 'Nivel',                ancho: 8,  nota: 'Número de nivel (1, 2, 3…). Solo para Formación continua' },
+  { clave: 'nombre',        titulo: 'Nombre del curso *',   ancho: 30 },
+  { clave: 'area',          titulo: 'Área artística',       ancho: 20 },
+  { clave: 'asignatura',    titulo: 'Asignatura sugerida',  ancho: 22, nota: 'Coordinación asigna la definitiva al aprobar' },
+  { clave: 'edadMin',       titulo: 'Edad mínima',          ancho: 11 },
+  { clave: 'edadMax',       titulo: 'Edad máxima',          ancho: 11 },
+  { clave: 'cupo',          titulo: 'Cupo *',               ancho: 9 },
+  { clave: 'dia1',          titulo: 'Día 1 *',              ancho: 12 },
+  { clave: 'horario1',      titulo: 'Horario 1 *',          ancho: 14, nota: 'Tentativo. Ej.: 14:00-16:00' },
+  { clave: 'dia2',          titulo: 'Día 2',                ancho: 12, nota: 'Solo si el curso se dicta dos veces por semana' },
+  { clave: 'horario2',      titulo: 'Horario 2',            ancho: 14, nota: 'Tentativo. Ej.: 14:00-16:00' },
+  { clave: 'descripcion',   titulo: 'Descripción',          ancho: 36 },
+  { clave: 'observaciones', titulo: 'Observaciones',        ancho: 30, nota: 'Notas para coordinación' },
 ] as const;
 
 type Clave = (typeof COLUMNAS)[number]['clave'];
@@ -44,10 +46,14 @@ const DIAS_ETIQUETA: Record<DiaSemana, string> = {
 
 @Injectable()
 export class OfertaExcelService {
+  constructor(private readonly dataSource: DataSource) {}
+
   // ----------------------------------------------------------------
   // PLANTILLA
   // ----------------------------------------------------------------
   async generarPlantilla(): Promise<Buffer> {
+    const [modalidades, areas] = await Promise.all([this.modalidades(), this.areas()]);
+
     const libro = new ExcelJS.Workbook();
     libro.creator = 'Casa de la Cultura Girardota';
 
@@ -55,38 +61,35 @@ export class OfertaExcelService {
     hoja.columns = COLUMNAS.map((c) => ({ header: c.titulo, key: c.clave, width: c.ancho }));
 
     const encabezado = hoja.getRow(1);
-    encabezado.height = 30;
+    encabezado.height = 32;
     encabezado.eachCell((celda, n) => {
-      celda.font = { bold: true, color: { argb: 'FFFFFFFF' } };
-      celda.fill = { type: 'pattern', pattern: 'solid', fgColor: { argb: 'FF17573A' } };
+      const obligatoria = COLUMNAS[n - 1].titulo.endsWith('*');
+      celda.font = { bold: true, color: { argb: obligatoria ? 'FFFFFFFF' : 'FF0B2E1F' } };
+      celda.fill = { type: 'pattern', pattern: 'solid', fgColor: { argb: obligatoria ? 'FF17573A' : 'FFE7F0EA' } };
       celda.alignment = { vertical: 'middle', horizontal: 'center', wrapText: true };
+      celda.border = { bottom: { style: 'thin', color: { argb: 'FF17573A' } } };
       const nota = (COLUMNAS[n - 1] as { nota?: string }).nota;
       if (nota) celda.note = nota;
     });
 
-    // Listas desplegables (filas 2 a 200)
+    // Listas desplegables
     const listas = libro.addWorksheet('Listas', { state: 'veryHidden' });
     const dias = Object.values(DIAS_ETIQUETA);
-    const areas = Object.values(AreaArtistica);
     dias.forEach((d, i) => (listas.getCell(i + 1, 1).value = d));
-    areas.forEach((a, i) => (listas.getCell(i + 1, 2).value = a));
+    modalidades.forEach((m, i) => (listas.getCell(i + 1, 2).value = m.nombre));
+    areas.forEach((a, i) => (listas.getCell(i + 1, 3).value = a));
 
     const col = (clave: Clave) => COLUMNAS.findIndex((c) => c.clave === clave) + 1;
-    for (let fila = 2; fila <= 200; fila++) {
-      hoja.getCell(fila, col('tipo')).dataValidation = {
-        type: 'list', allowBlank: true, formulae: ['"Nuevo,Antiguo"'],
-        showErrorMessage: true, errorTitle: 'Tipo', error: 'Elige Nuevo o Antiguo',
-      };
-      hoja.getCell(fila, col('area')).dataValidation = {
-        type: 'list', allowBlank: true, formulae: [`Listas!$B$1:$B$${areas.length}`],
-      };
-      for (let h = 1; h <= MAX_HORARIOS; h++) {
-        hoja.getCell(fila, col(`dia${h}` as Clave)).dataValidation = {
-          type: 'list', allowBlank: true, formulae: [`Listas!$A$1:$A$${dias.length}`],
-          showErrorMessage: true, errorTitle: 'Día', error: 'Elige un día de la lista',
-        };
-        for (const c of [`inicio${h}`, `fin${h}`] as Clave[]) hoja.getCell(fila, col(c)).numFmt = '@';
-      }
+    const lista = (rango: string, titulo: string) => ({
+      type: 'list' as const, allowBlank: true, formulae: [rango],
+      showErrorMessage: true, errorTitle: titulo, error: 'Elige un valor de la lista',
+    });
+    for (let fila = 2; fila <= 150; fila++) {
+      if (modalidades.length) hoja.getCell(fila, col('modalidad')).dataValidation = lista(`Listas!$B$1:$B$${modalidades.length}`, 'Modalidad');
+      hoja.getCell(fila, col('tipo')).dataValidation = lista('"Nuevo,Antiguo"', 'Tipo');
+      if (areas.length) hoja.getCell(fila, col('area')).dataValidation = { ...lista(`Listas!$C$1:$C$${areas.length}`, 'Área'), showErrorMessage: false };
+      for (const d of ['dia1', 'dia2'] as Clave[]) hoja.getCell(fila, col(d)).dataValidation = lista(`Listas!$A$1:$A$${dias.length}`, 'Día');
+      for (const h of ['horario1', 'horario2'] as Clave[]) hoja.getCell(fila, col(h)).numFmt = '@';
       for (const c of ['nivel', 'edadMin', 'edadMax', 'cupo'] as Clave[]) {
         hoja.getCell(fila, col(c)).dataValidation = {
           type: 'whole', operator: 'between', allowBlank: true, formulae: [0, 500],
@@ -95,33 +98,35 @@ export class OfertaExcelService {
       }
     }
 
-    this.hojaInstrucciones(libro);
+    this.hojaInstrucciones(libro, modalidades);
     return Buffer.from(await libro.xlsx.writeBuffer());
   }
 
-  private hojaInstrucciones(libro: ExcelJS.Workbook) {
+  private hojaInstrucciones(libro: ExcelJS.Workbook, modalidades: ModalidadCatalogo[]) {
     const hoja = libro.addWorksheet('Instrucciones');
-    hoja.getColumn(1).width = 110;
+    hoja.getColumn(1).width = 112;
+    const conNiveles = modalidades.filter((m) => m.manejaNiveles).map((m) => m.nombre).join(', ') || 'Formación continua';
     const lineas: [string, boolean?][] = [
-      ['Cómo diligenciar la oferta de cursos', true],
+      ['Cómo diligenciar tu oferta de cursos', true],
       [''],
-      ['• Diligencia un curso por fila en la hoja "Oferta". Puedes incluir cursos para estudiantes nuevos y antiguos en el mismo archivo.'],
-      ['• Tipo: "Nuevo" para estudiantes que inician; "Antiguo" para quienes continúan su proceso.'],
-      ['• Nivel: número del nivel del curso (1, 2, 3, 4…). Es obligatorio para cursos de estudiantes antiguos. Para nuevos, si lo dejas vacío se asume Nivel 1.'],
-      ['• Horarios: indica hasta 3 sesiones por semana (día, hora de inicio y hora de fin, en formato 24 horas: 14:00, 16:30).'],
-      ['• Área artística y asignatura son sugerencias: administración asigna la asignatura definitiva y el salón al aprobar.'],
-      ['• Las columnas marcadas con * son obligatorias.'],
-      ['• No cambies el nombre ni el orden de las columnas.'],
+      ['1. En la hoja "Oferta" escribe un curso por fila. Las columnas en verde oscuro (*) son obligatorias.'],
+      [`2. Modalidad: ${modalidades.map((m) => m.nombre).join(', ')}.`],
+      ['3. Tipo: "Nuevo" para estudiantes que inician; "Antiguo" para quienes continúan su proceso.'],
+      [`4. Nivel: número del nivel (1, 2, 3…). Solo aplica a ${conNiveles}; en las demás modalidades déjalo vacío.`],
+      ['5. Horario (tentativo): el curso se dicta una o dos veces por semana. Escribe el día y el horario en una sola celda, por ejemplo 14:00-16:00.'],
+      ['   Coordinación confirma el horario definitivo y asigna el salón al aprobar.'],
+      ['6. Área y asignatura son sugerencias para coordinación.'],
       [''],
-      ['Ejemplo', true],
-      ['Antiguo | 2 | Guitarra intermedia | Técnica y repertorio… | Música | Guitarra | 10 | 17 | 15 | 4 | Martes | 14:00 | 16:00 | Jueves | 14:00 | 16:00'],
-      ['Nuevo |  | Iniciación al ballet | Fundamentos de danza clásica | Danza | Ballet | 6 | 9 | 20 | 3 | Sábado | 08:00 | 11:00'],
+      ['Ejemplos', true],
+      ['Formación continua | Antiguo | 2 | Guitarra intermedia | Música | Guitarra | 10 | 17 | 15 | Martes | 14:00-16:00 | Jueves | 14:00-16:00'],
+      ['Extensión | Nuevo |  | Taller de fotografía | Artes Plásticas |  | 14 |  | 20 | Sábado | 08:00-11:00'],
+      ['Primera infancia | Nuevo |  | Exploración musical | Música |  | 3 | 5 | 12 | Miércoles | 9:00-10:00'],
     ];
     lineas.forEach(([texto, negrita], i) => {
       const celda = hoja.getCell(i + 1, 1);
       celda.value = texto;
       celda.alignment = { wrapText: true, vertical: 'top' };
-      if (negrita) celda.font = { bold: true, size: 13 };
+      if (negrita) celda.font = { bold: true, size: 13, color: { argb: 'FF17573A' } };
     });
   }
 
@@ -142,24 +147,24 @@ export class OfertaExcelService {
     // Ubica cada columna por su título (tolera columnas movidas)
     const indice = new Map<Clave, number>();
     hoja.getRow(1).eachCell((celda, n) => {
-      const titulo = this.normalizar(this.texto(celda.value));
-      const col = COLUMNAS.find((c) => this.normalizar(c.titulo) === titulo);
-      if (col) indice.set(col.clave, n);
+      const titulo = this.normalizar(this.texto(celda.value)).replace(/\s*\*$/, '');
+      const columna = COLUMNAS.find((c) => this.normalizar(c.titulo).replace(/\s*\*$/, '') === titulo);
+      if (columna) indice.set(columna.clave, n);
     });
-    const faltantes = (['tipo', 'nombre', 'cupo', 'dia1', 'inicio1', 'fin1'] as Clave[]).filter((c) => !indice.has(c));
+    const faltantes = (['modalidad', 'tipo', 'nombre', 'cupo', 'dia1', 'horario1'] as Clave[]).filter((c) => !indice.has(c));
     if (faltantes.length) {
       throw new BadRequestException(
-        'El archivo no corresponde a la plantilla de oferta. Descarga la plantilla y copia allí tus cursos.',
+        'El archivo no corresponde a la plantilla actual de oferta. Descarga la plantilla y copia allí tus cursos.',
       );
     }
 
+    const modalidades = await this.modalidades();
     const filas: FilaOfertaLeida[] = [];
     hoja.eachRow({ includeEmpty: false }, (row, numero) => {
       if (numero === 1) return;
       const valor = (c: Clave) => (indice.has(c) ? row.getCell(indice.get(c)!).value : null);
-      const textos = COLUMNAS.map((c) => this.texto(valor(c.clave))).filter(Boolean);
-      if (!textos.length) return; // fila vacía (solo formato)
-      filas.push(this.leerFila(numero, valor));
+      if (!COLUMNAS.some((c) => this.texto(valor(c.clave)))) return; // fila vacía (solo formato)
+      filas.push(this.leerFila(numero, valor, modalidades));
     });
 
     if (!filas.length) throw new BadRequestException('La hoja "Oferta" no tiene cursos.');
@@ -167,19 +172,31 @@ export class OfertaExcelService {
     return filas;
   }
 
-  private leerFila(numero: number, valor: (c: Clave) => ExcelJS.CellValue): FilaOfertaLeida {
+  private leerFila(numero: number, valor: (c: Clave) => ExcelJS.CellValue, modalidades: ModalidadCatalogo[]): FilaOfertaLeida {
     const errores: string[] = [];
+
+    const modalidadTexto = this.texto(valor('modalidad'));
+    const modalidad = modalidades.find((m) => this.normalizar(m.nombre) === this.normalizar(modalidadTexto)) ?? null;
+    if (!modalidad) {
+      errores.push(modalidadTexto
+        ? `Modalidad: "${modalidadTexto}" no existe. Usa ${modalidades.map((m) => m.nombre).join(', ')}.`
+        : 'Modalidad: es obligatoria.');
+    }
 
     const tipoTexto = this.normalizar(this.texto(valor('tipo')));
     const tipo = tipoTexto.startsWith('nuev') ? 'nuevo' : tipoTexto.startsWith('antig') ? 'antiguo' : null;
     if (!tipo) errores.push('Tipo: escribe "Nuevo" o "Antiguo".');
 
     let nivel = this.entero(valor('nivel'), 'Nivel', errores);
-    if (nivel === null) {
-      if (tipo === 'antiguo') errores.push('Nivel: es obligatorio para cursos de estudiantes antiguos.');
-      nivel = 1;
-    } else if (nivel < 1) {
-      errores.push('Nivel: debe ser 1 o mayor.');
+    if (modalidad?.manejaNiveles) {
+      if (nivel === null) {
+        if (tipo === 'antiguo') errores.push(`Nivel: es obligatorio en ${modalidad.nombre} para estudiantes antiguos.`);
+        nivel = 1; // nuevos sin nivel = Nivel 1
+      } else if (nivel < 1) {
+        errores.push('Nivel: debe ser 1 o mayor.');
+      }
+    } else {
+      nivel = null; // la modalidad no maneja niveles: se ignora
     }
 
     const nombre = this.texto(valor('nombre'));
@@ -191,39 +208,37 @@ export class OfertaExcelService {
       errores.push('Edades: la edad máxima debe ser mayor o igual a la mínima.');
     }
 
-    const cupo = this.entero(valor('cupo'), 'Cupo máximo', errores);
-    if (cupo === null) errores.push('Cupo máximo: es obligatorio.');
-    else if (cupo < 1) errores.push('Cupo máximo: debe ser mayor a 0.');
-
-    const intensidadTexto = this.texto(valor('intensidad')).replace(',', '.');
-    const intensidad = intensidadTexto ? Number(intensidadTexto) : null;
-    if (intensidad !== null && Number.isNaN(intensidad)) errores.push('Horas por semana: debe ser un número.');
+    const cupo = this.entero(valor('cupo'), 'Cupo', errores);
+    if (cupo === null) errores.push('Cupo: es obligatorio.');
+    else if (cupo < 1) errores.push('Cupo: debe ser mayor a 0.');
 
     const horarios: HorarioOferta[] = [];
-    for (let h = 1; h <= MAX_HORARIOS; h++) {
-      const diaTexto = this.texto(valor(`dia${h}` as Clave));
-      const inicioCrudo = valor(`inicio${h}` as Clave);
-      const finCrudo = valor(`fin${h}` as Clave);
-      if (!diaTexto && !this.texto(inicioCrudo) && !this.texto(finCrudo)) continue;
+    for (let s = 1; s <= MAX_SESIONES; s++) {
+      const diaTexto = this.texto(valor(`dia${s}` as Clave));
+      const horarioTexto = this.texto(valor(`horario${s}` as Clave));
+      if (!diaTexto && !horarioTexto) continue;
 
       const dia = this.dia(diaTexto);
-      const inicio = this.hora(inicioCrudo);
-      const fin = this.hora(finCrudo);
-      if (!dia) errores.push(`Horario ${h}: día no válido ("${diaTexto || 'vacío'}").`);
-      if (!inicio) errores.push(`Horario ${h}: hora de inicio no válida.`);
-      if (!fin) errores.push(`Horario ${h}: hora de fin no válida.`);
-      if (inicio && fin && fin <= inicio) errores.push(`Horario ${h}: la hora de fin debe ser posterior a la de inicio.`);
-      if (dia && inicio && fin) horarios.push({ diaSemana: dia, horaInicio: inicio, horaFin: fin });
+      const rango = this.rangoHorario(valor(`horario${s}` as Clave));
+      if (!dia) errores.push(`Día ${s}: no válido ("${diaTexto || 'vacío'}").`);
+      if (!rango) errores.push(`Horario ${s}: escríbelo como 14:00-16:00 ("${horarioTexto || 'vacío'}").`);
+      else if (rango.fin <= rango.inicio) errores.push(`Horario ${s}: la hora de fin debe ser posterior a la de inicio.`);
+      if (dia && rango && rango.fin > rango.inicio) horarios.push({ diaSemana: dia, horaInicio: rango.inicio, horaFin: rango.fin });
     }
-    if (!horarios.length && !errores.some((e) => e.startsWith('Horario'))) {
-      errores.push('Horario: indica al menos un día con hora de inicio y fin.');
+    if (!horarios.length && !errores.some((e) => /^(Día|Horario)/.test(e))) {
+      errores.push('Horario: indica al menos un día y su horario.');
     }
     errores.push(...this.cruces(horarios));
 
+    // Horas por semana: se calculan del horario
+    const minutos = horarios.reduce((t, h) => t + this.minutos(h.horaFin) - this.minutos(h.horaInicio), 0);
+
     return {
       fila: numero,
+      modalidad: modalidad?.nombre ?? null,
       errores,
       curso: {
+        modalidadId: modalidad?.id,
         tipoEstudiante: tipo ?? undefined,
         nivelNumero: nivel,
         nombre,
@@ -233,7 +248,7 @@ export class OfertaExcelService {
         edadMin,
         edadMax,
         capacidadMax: cupo ?? undefined,
-        intensidadHoraria: intensidad,
+        intensidadHoraria: minutos ? Math.round((minutos / 60) * 100) / 100 : null,
         horarios,
         observaciones: this.texto(valor('observaciones')) || null,
       },
@@ -252,6 +267,22 @@ export class OfertaExcelService {
       }
     }
     return errores;
+  }
+
+  // ----------------------------------------------------------------
+  // Catálogos
+  // ----------------------------------------------------------------
+  private async modalidades(): Promise<ModalidadCatalogo[]> {
+    return this.dataSource.query(
+      `SELECT id, nombre, maneja_niveles AS "manejaNiveles" FROM modalidades WHERE activo = true ORDER BY orden, nombre`,
+    );
+  }
+
+  private async areas(): Promise<string[]> {
+    const filas: { nombre: string }[] = await this.dataSource.query(
+      `SELECT nombre FROM areas_artisticas WHERE activo = true ORDER BY orden, nombre`,
+    );
+    return filas.map((f) => f.nombre);
   }
 
   // ----------------------------------------------------------------
@@ -285,19 +316,21 @@ export class OfertaExcelService {
     return (Object.values(DiaSemana) as string[]).includes(n) ? (n as DiaSemana) : null;
   }
 
-  // Acepta "14:00", "2:00 pm", horas de Excel (Date o fracción del día)
-  private hora(v: ExcelJS.CellValue): string | null {
-    if (v === null || v === undefined || v === '') return null;
-    const formatear = (h: number, m: number) =>
-      h >= 0 && h < 24 && m >= 0 && m < 60 ? `${String(h).padStart(2, '0')}:${String(m).padStart(2, '0')}` : null;
+  // "14:00-16:00", "14:00 - 16:00", "2pm a 4pm", "14 a 16", "8:00–11:30"
+  private rangoHorario(v: ExcelJS.CellValue): { inicio: string; fin: string } | null {
+    const t = this.normalizar(this.texto(v)).replace(/\s+/g, ' ');
+    if (!t) return null;
+    const partes = t.split(/\s*(?:-|–|—|\ba\b|hasta)\s*/).filter(Boolean);
+    if (partes.length !== 2) return null;
+    const inicio = this.hora(partes[0]);
+    const fin = this.hora(partes[1]);
+    return inicio && fin ? { inicio, fin } : null;
+  }
 
-    if (v instanceof Date) return formatear(v.getUTCHours(), v.getUTCMinutes());
-    if (typeof v === 'number') {
-      const minutos = Math.round((v % 1) * 24 * 60);
-      return formatear(Math.floor(minutos / 60), minutos % 60);
-    }
-    const t = this.normalizar(this.texto(v)).replace(/\s+/g, '').replace(/\./g, '');
-    const m = /^(\d{1,2})(?::(\d{2}))?(am|pm|a|p)?$/.exec(t);
+  // Acepta "14:00", "2:00 pm", "4pm", "8"
+  private hora(texto: string): string | null {
+    const t = texto.replace(/\s+/g, '').replace(/\./g, '');
+    const m = /^(\d{1,2})(?::(\d{2}))?(am|pm|a|p)?m?$/.exec(t);
     if (!m) return null;
     let h = Number(m[1]);
     const min = Number(m[2] ?? 0);
@@ -307,7 +340,12 @@ export class OfertaExcelService {
       if (sufijo.startsWith('p') && h !== 12) h += 12;
       if (sufijo.startsWith('a') && h === 12) h = 0;
     }
-    return formatear(h, min);
+    return h >= 0 && h < 24 && min >= 0 && min < 60 ? `${String(h).padStart(2, '0')}:${String(min).padStart(2, '0')}` : null;
+  }
+
+  private minutos(hhmm: string): number {
+    const [h, m] = hhmm.split(':').map(Number);
+    return h * 60 + m;
   }
 
   private normalizar(t: string): string {

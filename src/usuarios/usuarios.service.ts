@@ -13,6 +13,7 @@ import { createClient, SupabaseClient } from '@supabase/supabase-js';
 import { User, UserRole } from '../auth/entities/user.entity';
 import { CrearUsuarioDto } from './dto/create-usuario.dto';
 import { CompletarPerfilDto } from './dto/completar-perfil.dto';
+import { ContextoSolicitud, DatosPersonalesService } from '../datos-personales/datos-personales.service';
 import { CompletarPerfilDocenteDto } from './dto/completa-perfil-docente.dto';
 import { FiltroUsuariosDto } from './dto/filtro-usuarios.dto';
 import { ActualizarRolesDto } from './dto/actualizar-roles.dto';
@@ -34,6 +35,7 @@ export class UsuariosService {
     @InjectRepository(User)
     private readonly userRepository: Repository<User>,
     private readonly dataSource: DataSource,
+    private readonly datosPersonales: DatosPersonalesService,
   ) {
     const serviceRoleKey = process.env.SUPABASE_SERVICE_ROLE_KEY!;
     
@@ -62,7 +64,8 @@ export class UsuariosService {
   /**
    * Crear un nuevo usuario en Supabase Auth y sincronizar en public.users
    */
-  async crear(dto: CrearUsuarioDto) {
+  async crear(dto: CrearUsuarioDto, ctx: ContextoSolicitud = {}) {
+    await this.validarDatosInscripcion(dto);
     // 1. Determinar roles que vienen en la petición actual
     const nuevosRoles = dto.roles?.length
       ? dto.roles
@@ -222,6 +225,13 @@ export class UsuariosService {
       where: { id: userId },
     });
 
+    if (dto.consentimiento) {
+      await this.datosPersonales.registrarConsentimiento(
+        { usuarioId: userId, documento: dto.documento, nombre: `${dto.nombre} ${dto.apellido}`.trim() },
+        dto.consentimiento, ctx,
+      );
+    }
+
     return {
       mensaje: 'Usuario creado exitosamente',
       usuario: usuarioCompleto,
@@ -298,9 +308,10 @@ export class UsuariosService {
    * Actualiza datos generales del usuario y, opcionalmente, la información de acudiente.
    */
   // usuarios.service.ts — reemplaza completarPerfil() completo
-async completarPerfil(usuarioId: string, dto: CompletarPerfilDto) {
+async completarPerfil(usuarioId: string, dto: CompletarPerfilDto, ctx: ContextoSolicitud = {}) {
   const usuario = await this.userRepository.findOne({ where: { id: usuarioId } });
   if (!usuario) throw new NotFoundException('Usuario no encontrado');
+  await this.validarDatosInscripcion(dto);
 
   // Todo el perfil editable vive en public.users, igual que en crear()
   await this.dataSource.query(
@@ -379,8 +390,56 @@ async completarPerfil(usuarioId: string, dto: CompletarPerfilDto) {
     );
   }
 
+  if (dto.consentimiento) {
+    await this.datosPersonales.registrarConsentimiento(
+      {
+        usuarioId,
+        documento: usuario.documento ?? '',
+        nombre: `${dto.nombre ?? usuario.nombre ?? ''} ${dto.apellido ?? usuario.apellido ?? ''}`.trim(),
+      },
+      dto.consentimiento, ctx,
+    );
+  }
+
   return { mensaje: 'Perfil actualizado correctamente' };
 }
+
+  /**
+   * Valores de listas contra el catálogo configurable y, cuando el registro trae
+   * consentimiento (formulario de inscripción), que no falte ningún dato obligatorio.
+   */
+  private async validarDatosInscripcion(dto: CrearUsuarioDto | CompletarPerfilDto) {
+    await this.datosPersonales.validarValores(dto as unknown as Record<string, unknown>);
+    if (!dto.consentimiento) return;
+
+    const vacio = (v: unknown) => v === undefined || v === null || (typeof v === 'string' && !v.trim());
+    const obligatorios: [keyof CompletarPerfilDto, string][] = [
+      ['nombre', 'primer nombre'], ['apellido', 'primer apellido'], ['tipoIdentificacion', 'tipo de identificación'],
+      ['genero', 'género'], ['fechaNacimiento', 'fecha de nacimiento'], ['telefono', 'teléfono'],
+      ['departamento', 'departamento'], ['municipio', 'municipio'], ['direccion', 'dirección'], ['barrio', 'barrio o vereda'],
+      ['zonaResidencia', 'zona de residencia'], ['enfoquePoblacional', 'grupo poblacional'], ['estrato', 'estrato'],
+      ['eps', 'EPS'], ['tieneDiscapacidad', 'si tiene discapacidad'],
+    ];
+    const faltan = obligatorios.filter(([campo]) => vacio((dto as any)[campo])).map(([, etiqueta]) => etiqueta);
+    if (dto.tieneDiscapacidad && vacio(dto.tipoDiscapacidad)) faltan.push('tipo de discapacidad');
+
+    // Menores de edad: datos del acudiente y autorización del representante legal
+    if (dto.fechaNacimiento) {
+      const nac = new Date(dto.fechaNacimiento);
+      const hoy = new Date();
+      let edad = hoy.getFullYear() - nac.getFullYear();
+      if (hoy < new Date(hoy.getFullYear(), nac.getMonth(), nac.getDate())) edad--;
+      if (edad < 18) {
+        if (vacio(dto.acudienteNombre)) faltan.push('nombre del acudiente');
+        if (vacio(dto.acudienteTelefono)) faltan.push('teléfono del acudiente');
+        if (vacio(dto.acudienteParentesco)) faltan.push('parentesco del acudiente');
+        if (dto.consentimiento.otorgadoPor !== 'representante_legal') {
+          throw new BadRequestException('El estudiante es menor de edad: la autorización la debe otorgar su representante legal.');
+        }
+      }
+    }
+    if (faltan.length) throw new BadRequestException(`Faltan datos obligatorios: ${faltan.join(', ')}.`);
+  }
 
   /**
    * Guarda o actualiza los datos del perfil docente.

@@ -24,8 +24,12 @@ export class OfertaItemDto {
   @IsIn(['nuevo', 'antiguo'], { message: 'El tipo debe ser Nuevo o Antiguo' })
   tipoEstudiante: 'nuevo' | 'antiguo';
 
-  @IsInt() @Min(1) @Max(50)
-  nivelNumero: number;
+  @IsUUID('all', { message: 'Selecciona la modalidad' })
+  modalidadId: string;
+
+  // Obligatorio solo si la modalidad maneja niveles (se valida en el servicio)
+  @IsInt() @Min(1) @Max(50) @IsOptional()
+  nivelNumero?: number | null;
 
   @IsString() @IsNotEmpty() @MaxLength(150)
   nombre: string;
@@ -52,7 +56,7 @@ export class OfertaItemDto {
   intensidadHoraria?: number | null;
 
   @IsArray() @ArrayMinSize(1, { message: 'Cada curso debe tener al menos un horario' })
-  @ArrayMaxSize(3, { message: 'Un curso se dicta máximo 3 veces por semana' })
+  @ArrayMaxSize(2, { message: 'Un curso se dicta una o dos veces por semana' })
   @ValidateNested({ each: true }) @Type(() => HorarioOfertaDto)
   horarios: HorarioOfertaDto[];
 
@@ -84,6 +88,11 @@ export class AprobarOfertaDto {
   // Si no se envía, se usa el nivel de la asignatura con orden = nivel del Excel
   @IsUUID() @IsOptional()
   nivelId?: string | null;
+
+  // El horario del docente es tentativo: coordinación puede confirmarlo o cambiarlo
+  @IsArray() @ArrayMinSize(1) @ArrayMaxSize(2, { message: 'Un curso se dicta una o dos veces por semana' })
+  @ValidateNested({ each: true }) @Type(() => HorarioOfertaDto) @IsOptional()
+  horarios?: HorarioOfertaDto[];
 }
 
 export class RevisionOfertaDto {
@@ -100,4 +109,7 @@ export class FiltroOfertasDto {
 
   @IsUUID() @IsOptional()
   docenteId?: string;
+
+  @IsUUID() @IsOptional()
+  modalidadId?: string;
 }

@@ -1,19 +1,13 @@
 import {
   Entity, PrimaryGeneratedColumn, Column,
-  CreateDateColumn, UpdateDateColumn, OneToMany,
+  CreateDateColumn, UpdateDateColumn, OneToMany, ManyToOne, JoinColumn, AfterLoad,
 } from 'typeorm';
+import { AreaArtistica } from './area-artistica.entity';
 import { Periodo } from './periodo.entity';
 import { Pensum } from './pensum.entity';
 
-export enum AreaArtistica {
-  MUSICA              = 'Música',
-  DANZA               = 'Danza',
-  ARTES_PLASTICAS     = 'Artes Plásticas',
-  TEATRO              = 'Teatro',
-  LITERATURA          = 'Literatura y Biblioteca',
-  PRODUCCION          = 'Producción',
-  OTRO                = 'Otro',
-}
+// El área artística ahora es configurable (tabla areas_artisticas).
+// "area" se sigue exponiendo como texto en el JSON para no romper a quien lo lee.
 
 @Entity('programas_academicos')
 export class Programa {
@@ -29,13 +23,20 @@ export class Programa {
   @Column({ type: 'text', nullable: true, name: 'color_hex', default: '#6366f1' })
   colorHex: string | null;
 
-  @Column({
-    type: 'enum',
-    enum: AreaArtistica,
-    enumName: 'area_artistica_enum', // nombre exacto del enum en PostgreSQL
-    default: AreaArtistica.MUSICA,
-  })
-  area: AreaArtistica;
+  @Column({ type: 'uuid', name: 'area_id' })
+  areaId: string;
+
+  @ManyToOne(() => AreaArtistica, { eager: true })
+  @JoinColumn({ name: 'area_id' })
+  areaArtistica: AreaArtistica;
+
+  /** Nombre del área (compatibilidad con el campo de texto anterior) */
+  area?: string;
+
+  @AfterLoad()
+  private copiarNombreArea() {
+    this.area = this.areaArtistica?.nombre;
+  }
 
   @Column({ type: 'boolean', default: true })
   activo: boolean;

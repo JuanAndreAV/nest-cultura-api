@@ -10,6 +10,7 @@ import { Curso } from './entities/curso.entity';
 import { Horario } from './entities/horario.entity';
 import { CreateCursoDto, CreateHorarioDto, MAX_HORARIOS_SEMANA } from './dto/create-curso.dto';
 import { Nivel } from '../niveles/entities/nivel.entity';
+import { Modalidad } from '../programas/entities/modalidad.entity';
 import { UpdateCursoDto } from './dto/update-curso.dto';
 
 @Injectable()
@@ -28,6 +29,9 @@ export class CursosService {
     if (dto.edadMin && dto.edadMax && dto.edadMax < dto.edadMin) {
       throw new BadRequestException('La edad máxima debe ser mayor a la mínima.');
     }
+    const modalidad = await this.resolverModalidad(dto.modalidadId);
+    // El nivel solo aplica a modalidades que manejan niveles
+    if (!modalidad.manejaNiveles) dto.nivelId = null;
     await this.validarNivel(dto.nivelId, dto.asignaturaId);
 
     try {
@@ -46,6 +50,7 @@ export class CursosService {
         requiereNivelPrevio:     dto.requiereNivelPrevio ?? false,
         cursoPrerequisitoId:     dto.cursoPrerequisitoId ?? null,
         nivelId:                 dto.nivelId ?? null,
+        modalidadId:             modalidad.id,
         tipoEstudiante:          dto.tipoEstudiante ?? null,
       });
 
@@ -121,6 +126,13 @@ export class CursosService {
       throw new BadRequestException('La edad máxima debe ser mayor a la mínima.');
     }
 
+    // Cambio de modalidad: si la nueva no maneja niveles, se quita el nivel
+    if (dto.modalidadId !== undefined) {
+      const modalidad = await this.resolverModalidad(dto.modalidadId);
+      dto.modalidadId = modalidad.id;
+      if (!modalidad.manejaNiveles) dto.nivelId = null;
+    }
+
     // El nivel debe pertenecer a la asignatura (la nueva o la actual)
     if (dto.nivelId) await this.validarNivel(dto.nivelId, dto.asignaturaId ?? curso.asignaturaId);
     else if (dto.asignaturaId && dto.asignaturaId !== curso.asignaturaId && curso.nivelId && dto.nivelId === undefined) {
@@ -132,7 +144,7 @@ export class CursosService {
       'asignaturaId', 'periodoId', 'docenteId', 'nombre', 'descripcion',
       'capacidadMax', 'edadMin', 'edadMax', 'intensidadHoraria',
       'porcentajeAsistenciaMin', 'notaAprobatoria', 'requiereNivelPrevio',
-      'cursoPrerequisitoId', 'nivelId', 'tipoEstudiante',
+      'cursoPrerequisitoId', 'nivelId', 'modalidadId', 'tipoEstudiante',
     ];
     const cambios: Partial<Curso> = {};
     for (const campo of campos) {
@@ -211,6 +223,15 @@ export class CursosService {
     } catch (error) {
       this.manejarErrorHorario(error);
     }
+  }
+
+  private async resolverModalidad(modalidadId?: string | null): Promise<Modalidad> {
+    const em = this.cursoRepository.manager;
+    const modalidad = modalidadId
+      ? await em.findOne(Modalidad, { where: { id: modalidadId } })
+      : await em.findOne(Modalidad, { where: { porDefecto: true } });
+    if (!modalidad) throw new BadRequestException(modalidadId ? 'La modalidad no existe.' : 'No hay una modalidad predeterminada configurada.');
+    return modalidad;
   }
 
   private async validarNivel(nivelId: string | null | undefined, asignaturaId: string): Promise<void> {
@@ -431,6 +452,9 @@ export class CursosService {
     .leftJoinAndSelect('c.asignatura', 'a')
     .leftJoinAndSelect('a.pensum', 'pn')
     .leftJoinAndSelect('pn.programa', 'pr')
+    .leftJoinAndSelect('pr.areaArtistica', 'ar') // QueryBuilder no carga relaciones eager
+    .leftJoinAndSelect('c.modalidad', 'mo')
+    .leftJoinAndSelect('c.nivel', 'nv')
     .leftJoinAndSelect('c.periodo', 'p')
     .leftJoinAndSelect('c.docente', 'd')
     .leftJoinAndSelect('c.horarios', 'h')
@@ -465,6 +489,8 @@ export class CursosService {
       programas:      [...new Set((c.asignatura?.pensum ?? []).map(p => p.programa?.nombre).filter(Boolean))],
       areas:          [...new Set((c.asignatura?.pensum ?? []).map(p => p.programa?.area).filter(Boolean))],
       periodo:        c.periodo?.nombre ?? '',
+      modalidad:      c.modalidad?.nombre ?? null,
+      nivel:          c.nivel?.nombre ?? null,
       docente:        c.docente
         ? { nombre: c.docente.nombre, apellido: c.docente.apellido, fotoUrl: c.docente.fotoUrl }
         : null,

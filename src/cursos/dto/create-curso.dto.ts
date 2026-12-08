@@ -5,8 +5,8 @@ import {
 import { Type } from 'class-transformer';
 import { DiaSemana } from '../entities/horario.entity';
 
-/** Un curso se dicta de 1 a 3 veces por semana */
-export const MAX_HORARIOS_SEMANA = 3;
+/** Un curso se dicta una o dos veces por semana */
+export const MAX_HORARIOS_SEMANA = 2;
 
 export class CreateHorarioDto {
   @IsEnum(DiaSemana)
@@ -77,6 +77,11 @@ export class CreateCursoDto {
   @IsUUID()
   @IsOptional()
   cursoPrerequisitoId?: string;
+
+  // Si no se envía, se usa la modalidad predeterminada (Formación continua)
+  @IsUUID()
+  @IsOptional()
+  modalidadId?: string;
 
   @IsUUID()
   @IsOptional()

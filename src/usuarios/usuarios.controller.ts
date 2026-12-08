@@ -3,7 +3,9 @@ import {
   Param, Body, Query, UseGuards, Patch,
   ParseUUIDPipe,
   ForbiddenException,
+  Req,
 } from '@nestjs/common';
+import type { Request } from 'express';
 import { UsuariosService } from './usuarios.service';
 import { CrearUsuarioDto } from './dto/create-usuario.dto';
 import { CompletarPerfilDto } from './dto/completar-perfil.dto';
@@ -24,8 +26,15 @@ export class UsuariosController {
   // Crear usuario — solo admin
   @Post('crear')
   @Roles('admin')
-  crear(@Body() dto: CrearUsuarioDto) {
-    return this.usuariosService.crear(dto);
+  crear(@Body() dto: CrearUsuarioDto, @CurrentUser() user: any, @Req() req: Request) {
+    return this.usuariosService.crear(dto, this.contexto(user, req));
+  }
+
+  // Quién registra y desde dónde (prueba del consentimiento)
+  private contexto(user: any, req: Request) {
+    const reenviada = req.headers['x-forwarded-for'];
+    const ip = (Array.isArray(reenviada) ? reenviada[0] : reenviada)?.split(',')[0]?.trim() || req.ip || null;
+    return { registradoPor: user?.id ?? null, ip, userAgent: (req.headers['user-agent'] as string) ?? null };
   }
 
   // Verificar por documento — admin y docente
@@ -43,6 +52,7 @@ export class UsuariosController {
     @Param('id', ParseUUIDPipe) id: string,
     @Body() dto: CompletarPerfilDto,
     @CurrentUser() user: any,
+    @Req() req: Request,
   ) {
     // 1. Determinar si el usuario logueado tiene el rol de administrador
     const esAdmin = Array.isArray(user?.roles) 
@@ -54,7 +64,7 @@ export class UsuariosController {
       throw new ForbiddenException('No tienes permiso para editar este perfil.');
     }
 
-    return this.usuariosService.completarPerfil(id, dto);
+    return this.usuariosService.completarPerfil(id, dto, this.contexto(user, req));
   }
 
   @Put(':id/completar-perfil-docente')

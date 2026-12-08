@@ -1,12 +1,12 @@
-import { IsString, IsOptional, IsHexColor, IsEnum } from 'class-validator';
-import { AreaArtistica } from '../entities/programa.entity';
+import { IsString, IsOptional, IsHexColor, IsUUID, IsNotEmpty } from 'class-validator';
 
 export class CreateProgramaDto {
   @IsString()
+  @IsNotEmpty()
   nombre: string;
 
-  @IsEnum(AreaArtistica)
-  area: AreaArtistica;
+  @IsUUID('all', { message: 'Selecciona un área artística válida' })
+  areaId: string;
 
   @IsString()
   @IsOptional()

@@ -9,11 +9,13 @@ import { Programa } from './entities/programa.entity';
 import { Periodo } from './entities/periodo.entity';
 import { CreateProgramaDto } from './dto/create-programa.dto';
 import { CreatePeriodoDto } from './dto/create-periodo.dto';
-import { AreaArtistica } from './entities/programa.entity';
+import { AreaArtistica } from './entities/area-artistica.entity';
 
 @Injectable()
 export class ProgramasService {
   constructor(
+    @InjectRepository(AreaArtistica)
+    private readonly areaRepository: Repository<AreaArtistica>,
     @InjectRepository(Programa)
     private readonly programaRepository: Repository<Programa>,
     @InjectRepository(Periodo)
@@ -31,9 +33,10 @@ export class ProgramasService {
       throw new BadRequestException(`Ya existe el programa "${dto.nombre}".`);
     }
 
+    await this.validarArea(dto.areaId);
     const programa = this.programaRepository.create({
       nombre:      dto.nombre,
-      area:        dto.area,
+      areaId:      dto.areaId,
       descripcion: dto.descripcion ?? null,
       colorHex:    dto.colorHex ?? '#6366f1',
     });
@@ -41,16 +44,23 @@ export class ProgramasService {
     return this.programaRepository.save(programa);
   }
 
-  async listarProgramas(area?: AreaArtistica): Promise<Programa[]> {
-  return this.programaRepository.find({
-    where: { activo: true, ...(area && { area }) },
-    order: { nombre: 'ASC' },
-  });
-}
+  // Filtra por id del área (o por su nombre, como se hacía con el enum)
+  async listarProgramas(area?: string): Promise<Programa[]> {
+    const esUuid = !!area && /^[0-9a-f-]{36}$/i.test(area);
+    return this.programaRepository.find({
+      where: {
+        activo: true,
+        ...(area && (esUuid ? { areaId: area } : { areaArtistica: { nombre: area } })),
+      },
+      order: { nombre: 'ASC' },
+    });
+  }
 
-listarAreas(): string[] {
-  return Object.values(AreaArtistica);
-}
+  private async validarArea(areaId: string) {
+    const area = await this.areaRepository.findOne({ where: { id: areaId } });
+    if (!area) throw new BadRequestException('El área artística no existe.');
+    if (!area.activo) throw new BadRequestException(`El área "${area.nombre}" está inactiva.`);
+  }
 
   async verPrograma(id: string): Promise<Programa> {
     const programa = await this.programaRepository.findOne({
@@ -65,9 +75,10 @@ listarAreas(): string[] {
     const programa = await this.programaRepository.findOne({ where: { id } });
     if (!programa) throw new NotFoundException('Programa no encontrado');
 
+    if (dto.areaId && dto.areaId !== programa.areaId) await this.validarArea(dto.areaId);
     Object.assign(programa, {
       ...(dto.nombre      && { nombre: dto.nombre }),
-      ...(dto.area && { area: dto.area }),
+      ...(dto.areaId && { areaId: dto.areaId }),
       ...(dto.descripcion && { descripcion: dto.descripcion }),
       ...(dto.colorHex    && { colorHex: dto.colorHex }),
     });

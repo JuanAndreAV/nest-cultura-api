@@ -1,5 +1,7 @@
 // completar-perfil.dto.ts
-import { IsString, IsOptional, IsDateString, IsBoolean, IsInt, Min, Max, IsArray } from 'class-validator';
+import { IsString, IsOptional, IsDateString, IsBoolean, IsInt, Min, Max, IsArray, ValidateNested } from 'class-validator';
+import { ConsentimientoDto } from '../../datos-personales/dto/datos-personales.dto';
+import { Type } from 'class-transformer';
 
 export class CompletarPerfilDto {
   @IsString() @IsOptional() nombre?: string;
@@ -35,4 +37,8 @@ export class CompletarPerfilDto {
   @IsString() @IsOptional() acudienteParentesco?: string;
 
   @IsArray() @IsString({ each: true }) @IsOptional() roles?: string[]; // nuevo
+
+  // Aceptación de términos y política de privacidad (formulario de inscripción)
+  @ValidateNested() @Type(() => ConsentimientoDto) @IsOptional()
+  consentimiento?: ConsentimientoDto;
 }

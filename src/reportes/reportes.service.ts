@@ -241,12 +241,13 @@ export class ReportesService {
 
     // Un curso puede pertenecer a varios programas: cuenta una vez por área
     const porArea: Conteo[] = await this.dataSource.query(
-      `SELECT COALESCE(pr.area::text, 'Sin área') AS etiqueta,
+      `SELECT COALESCE(ar.nombre, 'Sin área') AS etiqueta,
               COUNT(DISTINCT x.id)::int AS total
        FROM (${ins}) x
        JOIN cursos c ON c.id = x.curso_id
        LEFT JOIN pensum pn ON pn.asignatura_id = c.asignatura_id
        LEFT JOIN programas_academicos pr ON pr.id = pn.programa_id
+       LEFT JOIN areas_artisticas ar ON ar.id = pr.area_id
        GROUP BY 1 ORDER BY 2 DESC`,
       p,
     );

@@ -53,6 +53,7 @@ export class AsignaturasService {
         .createQueryBuilder('a')
         .leftJoinAndSelect('a.pensum', 'pn')
         .leftJoinAndSelect('pn.programa', 'pr')
+        .leftJoinAndSelect('pr.areaArtistica', 'ar') // QueryBuilder no carga relaciones eager
         .where('pn.programa_id = :programaId', { programaId })
         .andWhere('a.activo = true')
         .orderBy('pn.orden', 'ASC')

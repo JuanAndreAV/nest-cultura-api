@@ -8,6 +8,7 @@ import { Periodo } from '../../programas/entities/periodo.entity';
 import { User } from '../../auth/entities/user.entity';
 import { Horario } from './horario.entity';
 import { Nivel } from '../../niveles/entities/nivel.entity';
+import { Modalidad } from '../../programas/entities/modalidad.entity';
 
 export type TipoEstudiante = 'nuevo' | 'antiguo';
 
@@ -59,6 +60,10 @@ export class Curso {
   @Column({ type: 'uuid', name: 'nivel_id', nullable: true })
   nivelId: string | null;
 
+  // Formación continua, Extensión, Primera infancia…
+  @Column({ type: 'uuid', name: 'modalidad_id' })
+  modalidadId: string;
+
   // Curso pensado para estudiantes nuevos o antiguos (continuidad)
   @Column({ type: 'text', name: 'tipo_estudiante', nullable: true })
   tipoEstudiante: TipoEstudiante | null;
@@ -87,6 +92,10 @@ export class Curso {
   @ManyToOne(() => Curso)
   @JoinColumn({ name: 'curso_prerequisito_id' })
   cursoPrerequisito: Curso;
+
+  @ManyToOne(() => Modalidad, { eager: true })
+  @JoinColumn({ name: 'modalidad_id' })
+  modalidad: Modalidad;
 
   @ManyToOne(() => Nivel, { nullable: true })
   @JoinColumn({ name: 'nivel_id' })

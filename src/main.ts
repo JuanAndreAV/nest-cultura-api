@@ -13,6 +13,8 @@ async function bootstrap() {
   app.enableCors(
     {
       origin: [
+        'https://culturagirardota.org',
+        'https://www.culturagirardota.org',
         'http://localhost:4200',
         'https://giaradotaescultura.web.app'],
         credentials: true

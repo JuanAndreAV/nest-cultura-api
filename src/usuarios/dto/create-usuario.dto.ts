@@ -1,8 +1,9 @@
 import {
   IsEmail, IsEnum, IsNotEmpty, IsOptional,
   IsString, MinLength, IsArray, IsBoolean,
-  IsDateString, IsInt, Min, Max,
+  IsDateString, IsInt, Min, Max, ValidateNested,
 } from 'class-validator';
+import { ConsentimientoDto } from '../../datos-personales/dto/datos-personales.dto';
 import { Transform, Type } from 'class-transformer';
 import { UserRole } from '../../auth/entities/user.entity';
 
@@ -151,4 +152,8 @@ export class CrearUsuarioDto {
   @IsArray()
   @IsEnum(UserRole, { each: true, message: 'El rol especificado no es válido' })
   rolesIniciales?: UserRole[];
+
+  // Aceptación de términos y política de privacidad (formulario de inscripción)
+  @ValidateNested() @Type(() => ConsentimientoDto) @IsOptional()
+  consentimiento?: ConsentimientoDto;
 }

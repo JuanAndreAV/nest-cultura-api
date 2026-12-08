@@ -18,6 +18,7 @@ import { ReportesModule } from './reportes/reportes.module';
 import { MigrationModule } from './migration/migration.module';
 import { NivelesModule } from './niveles/niveles.module';
 import { OfertasModule } from './ofertas/ofertas.module';
+import { DatosPersonalesModule } from './datos-personales/datos-personales.module';
 
 @Module({
   imports: [AuthModule,
@@ -58,6 +59,7 @@ import { OfertasModule } from './ofertas/ofertas.module';
     MigrationModule,
     NivelesModule,
     OfertasModule,
+    DatosPersonalesModule,
   ],
   controllers: [],
   providers: [],
