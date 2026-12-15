@@ -56,8 +56,11 @@ export class AuthService {
       : { data: null, error: true };
 
     if (error || !data?.session) {
-      this.intentos.registrarFallo(clave);
-      throw new UnauthorizedException('Credenciales inválidas');
+      const restantes = this.intentos.registrarFallo(clave);
+      if (restantes === 0) this.intentos.verificar(clave); // lanza el 429 con el tiempo de espera
+      throw new UnauthorizedException(
+        `Usuario o contraseña incorrectos. Te ${restantes === 1 ? 'queda 1 intento' : `quedan ${restantes} intentos`} antes de un bloqueo de 15 minutos.`,
+      );
     }
     this.intentos.limpiar(clave);
 

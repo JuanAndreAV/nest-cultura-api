@@ -38,7 +38,8 @@ export class IntentosLoginService {
     }
   }
 
-  registrarFallo(clave: string): void {
+  /** Registra un fallo y devuelve cuántos intentos quedan (0 = quedó bloqueado) */
+  registrarFallo(clave: string): number {
     const ahora = Date.now();
     this.limpiarViejos(ahora);
     const r = this.registros.get(clave) ?? { fallos: [], bloqueadoHasta: 0 };
@@ -48,8 +49,11 @@ export class IntentosLoginService {
       r.bloqueadoHasta = ahora + BLOQUEO_MS;
       r.fallos = [];
       this.logger.warn(`Inicio de sesión bloqueado 15 min para ${clave.split('|')[0].replace(/^(.{3}).*$/, '$1***')} desde ${clave.split('|')[1]}`);
+      this.registros.set(clave, r);
+      return 0;
     }
     this.registros.set(clave, r);
+    return MAX_FALLOS - r.fallos.length;
   }
 
   limpiar(clave: string): void {
