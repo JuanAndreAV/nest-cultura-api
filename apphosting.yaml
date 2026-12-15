@@ -7,7 +7,8 @@ runConfig:
   runCommand: npm run start:prod
 # See https://firebase.google.com/docs/app-hosting/configure#cloud-run
 
-  # maxInstances: 100
+  # Tope de instancias: limita el costo si un ataque dispara el tráfico
+  maxInstances: 4
   # concurrency: 80
   # cpu: 1
   # memoryMiB: 512
