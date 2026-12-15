@@ -1,3 +1,4 @@
+import { IntentosLoginService } from './intentos-login.service';
 
 import { Module } from '@nestjs/common';
 import { AuthService } from './auth.service';
@@ -11,7 +12,7 @@ import { JwtStrategy } from './strategies/jwt.strategy';
 
 @Module({
   controllers: [AuthController],
-  providers: [AuthService, SupabaseAuthGuard, JwtStrategy],
+  providers: [AuthService, SupabaseAuthGuard, JwtStrategy, IntentosLoginService],
   imports: [
     TypeOrmModule.forFeature([User, UserRolEntity]),
     PassportModule.register({ defaultStrategy: 'jwt' }),

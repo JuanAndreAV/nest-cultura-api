@@ -39,7 +39,7 @@ export class UsuariosController {
 
   // Verificar por documento — admin y docente
   @Get('verificar/:documento')
-  //@Roles('admin', 'docente')
+  @Roles('admin', 'docente') // devuelve datos personales: no para cualquier usuario con sesión
   verificarDocumento(@Param('documento') documento: string) {
     return this.usuariosService.verificarDocumento(documento);
   }

@@ -1,3 +1,4 @@
+import { IntentosLoginService } from './intentos-login.service';
 import {
   BadRequestException,
   Injectable,
@@ -23,6 +24,7 @@ export class AuthService {
     private readonly userRepository: Repository<User>,
     @InjectRepository(UsuarioRol)
     private readonly rolRepository: Repository<UsuarioRol>,
+    private readonly intentos: IntentosLoginService,
   ) {
     const opts = { auth: { persistSession: false, autoRefreshToken: false } };
     this.supabaseClient = createClient(
@@ -41,17 +43,23 @@ export class AuthService {
   // LOGIN
   // Soporta email o documento
   // ----------------------------------------------------------------
-  async login(loginDto: LoginDto) {
+  async login(loginDto: LoginDto, ip = 'desconocida') {
     const { password } = loginDto;
+    const clave = this.intentos.clave(loginDto.email ?? loginDto.documento ?? '', ip);
+    this.intentos.verificar(clave);
 
+    // Mismo mensaje si el usuario no existe o la contraseña es incorrecta:
+    // así no se puede averiguar qué documentos o correos tienen cuenta.
     const email = await this.resolverEmail(loginDto);
+    const { data, error } = email
+      ? await this.authClient.auth.signInWithPassword({ email, password })
+      : { data: null, error: true };
 
-    const { data, error } = await this.authClient.auth.signInWithPassword({
-      email,
-      password,
-    });
-
-    if (error) throw new UnauthorizedException('Credenciales inválidas');
+    if (error || !data?.session) {
+      this.intentos.registrarFallo(clave);
+      throw new UnauthorizedException('Credenciales inválidas');
+    }
+    this.intentos.limpiar(clave);
 
     const perfil = await this.getUserFullProfile(data.user.id);
 
@@ -202,17 +210,15 @@ export class AuthService {
   // ----------------------------------------------------------------
   // HELPERS PRIVADOS
   // ----------------------------------------------------------------
-  private async resolverEmail(loginDto: LoginDto): Promise<string> {
+  /** Correo con el que se autentica; null si el documento no existe (sin revelarlo) */
+  private async resolverEmail(loginDto: LoginDto): Promise<string | null> {
     if (loginDto.email) return loginDto.email.toLowerCase().trim();
 
     if (loginDto.documento) {
       const user = await this.userRepository.findOne({
         where: { documento: loginDto.documento },
       });
-      if (!user) {
-        throw new UnauthorizedException('No existe un usuario con ese documento.');
-      }
-      return user.email;
+      return user?.email ?? null;
     }
 
     throw new BadRequestException('Debes proporcionar email o documento.');

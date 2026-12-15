@@ -1,4 +1,7 @@
 import { Module, Logger, OnModuleInit} from '@nestjs/common';
+import { APP_GUARD } from '@nestjs/core';
+import { ThrottlerModule } from '@nestjs/throttler';
+import { ThrottlerIpGuard } from './seguridad/throttler-ip.guard';
 import { DataSource } from 'typeorm';
 import { PostgresConnectionOptions } from 'typeorm/driver/postgres/PostgresConnectionOptions';
 
@@ -22,6 +25,9 @@ import { DatosPersonalesModule } from './datos-personales/datos-personales.modul
 
 @Module({
   imports: [AuthModule,
+    // Límite general por IP: 300 peticiones por minuto (holgado para una oficina
+    // que comparte IP; el login tiene su propio límite, más estricto)
+    ThrottlerModule.forRoot({ throttlers: [{ name: 'default', ttl: 60_000, limit: 300 }] }),
     ConfigModule.forRoot(
       {
         isGlobal: true,
@@ -62,7 +68,7 @@ import { DatosPersonalesModule } from './datos-personales/datos-personales.modul
     DatosPersonalesModule,
   ],
   controllers: [],
-  providers: [],
+  providers: [{ provide: APP_GUARD, useClass: ThrottlerIpGuard }],
 })
 export class AppModule implements OnModuleInit {
   private readonly logger = new Logger('Database');
